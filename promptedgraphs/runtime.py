@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Literal, get_type_hints
 from uuid import uuid4
 
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter, create_model
 
 JsonDict = dict[str, Any]
 
@@ -205,16 +205,16 @@ class PromptedNode:
         return {k: _jsonable(v) for k, v in bound.arguments.items()}
 
     def _input_schema(self) -> dict[str, Any]:
-        properties, required = {}, []
+        fields = {}
         for name, parameter in self.signature.parameters.items():
             if name == "self":
                 continue
-            properties[name] = _schema_for(self.type_hints.get(name, Any))
-            if parameter.default is inspect.Parameter.empty:
-                required.append(name)
-        schema: dict[str, Any] = {"type": "object", "properties": properties, "required": required}
+            default = ... if parameter.default is inspect.Parameter.empty else parameter.default
+            fields[name] = (self.type_hints.get(name, Any), default)
+        schema = create_model("NodeArguments", **fields).model_json_schema()
+        schema.pop("title", None)
         if self.strict:
-            schema["additionalProperties"] = False
+            _strict_schema(schema)
         return schema
 
     def _output_schema(self) -> dict[str, Any] | None:
@@ -283,6 +283,24 @@ class PromptedGraph:
             runs[name] = self.nodes[name].run(**kwargs)
             outputs[name] = runs[name].output
         return runs
+
+
+def _strict_schema(schema: JsonDict) -> None:
+    """Apply strict object constraints to nested inputs and shared definitions."""
+    schema.pop("default", None)
+    properties = schema.get("properties", {})
+    if schema.get("type") == "object":
+        schema["required"] = list(properties)
+        schema["additionalProperties"] = False
+    for child in properties.values():
+        _strict_schema(child)
+    for child in schema.get("$defs", {}).values():
+        _strict_schema(child)
+    for key in ("anyOf", "oneOf", "allOf", "prefixItems"):
+        for child in schema.get(key, []):
+            _strict_schema(child)
+    if isinstance(schema.get("items"), dict):
+        _strict_schema(schema["items"])
 
 
 def _schema_for(annotation: Any) -> dict[str, Any]:

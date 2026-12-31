@@ -103,3 +103,17 @@ def test_prompted_graph_rejects_cycles():
         assert False, "cycles should be rejected"
     except ValueError as exc:
         assert "DAG" in str(exc)
+
+
+def test_strict_schema_includes_defaulted_and_nested_fields():
+    @prompted_node()
+    def summarize(entities: list[Entity], limit: int = 3) -> int:
+        return len(entities[:limit])
+
+    schema = summarize.to_openai_tool()["parameters"]
+    assert schema["required"] == ["entities", "limit"]
+    assert schema["properties"]["entities"]["items"]["$ref"] == "#/$defs/Entity"
+    nested = schema["$defs"]["Entity"]
+    assert nested["additionalProperties"] is False
+    assert nested["required"] == ["name", "kind", "confidence"]
+    assert "default" not in nested["properties"]["confidence"]
